@@ -159,11 +159,12 @@ Java_com_example_ndicamera_NdiSender_nativeSendFrameYUV420888(
     std::lock_guard<std::mutex> lock(g_videoMutex);
     if (!g_isRunning.load(std::memory_order_relaxed) || pNDI_send == nullptr) return JNI_FALSE;
 
-    // Standby inteligente: se 0 receptores conectados, checa conexoes a cada 350ms
-    // e envia apenas 1 frame/s (heartbeat para descoberta instantanea no OBS/Studio Monitor),
-    // poupando ~95% da CPU e calor enquanto ninguem esta puxando o sinal!
+    // Standby inteligente: quando ha 0 receptores, checa a cada 350ms e envia apenas 1 FPS;
+    // quando ja ha receptores conectados, evita checar no hot-path a cada frame (checa a cada 1500ms).
     const int64_t now = nowMs();
-    if (now - g_lastConnCheckMs >= 350) {
+    const int cachedConn = g_cachedConnections.load(std::memory_order_relaxed);
+    const int64_t checkInterval = (cachedConn <= 0) ? 350 : 1500;
+    if (now - g_lastConnCheckMs >= checkInterval) {
         g_cachedConnections.store(NDIlib_send_get_no_connections(pNDI_send, 0), std::memory_order_relaxed);
         g_lastConnCheckMs = now;
     }

@@ -35,6 +35,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import android.text.InputType
 import android.util.Log
@@ -220,7 +221,7 @@ class MainActivity : AppCompatActivity() {
     private var adMobInitialized = false
     private var hasCheckedProOnSession = false
 
-    // Telemetria de Bitrate e FPS
+    // Telemetria de Bitrate, FPS e Tempo de Envio
     @Volatile private var bytesSentInWindow = 0L
     @Volatile private var lastBitrateTime = 0L
     @Volatile private var currentBitrateMbps = 0.0f
@@ -228,10 +229,13 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var framesDropped = 0
     @Volatile private var lastFpsTime = 0L
     @Volatile private var currentFps = 0
-    @Volatile private var lastSentTimestampNs = 0L
     @Volatile private var lastCameraTimestampNs = 0L
     @Volatile private var actualStreamWidth = 0
     @Volatile private var actualStreamHeight = 0
+    @Volatile private var activeSensorFpsRange: Range<Int>? = null
+    @Volatile private var avgSendTimeMs = 0f
+    private var pacerCarryNs = 0L
+    private var lastPacerTimestampNs = 0L
 
     // Zebra buffer reutilizavel (evita alocacao por frame)
     private val zebraScratchGrid = BooleanArray(OverlayView.ZEBRA_COLS * OverlayView.ZEBRA_ROWS)
@@ -388,7 +392,15 @@ class MainActivity : AppCompatActivity() {
 
         tallyBorderView.background = tallyBorderDrawable
         focusRingView.background = focusRingDrawable
-        cameraExecutor = Executors.newSingleThreadExecutor()
+        // Thread dedicada de alta prioridade para evitar engasgos/oscilacao de FPS
+        cameraExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread({
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+                } catch (_: Throwable) {}
+                runnable.run()
+            }, "NdiCameraFrameThread")
+        }
 
         setupAdMobAndProStatus()
         updateButtonsUI()
@@ -403,15 +415,15 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Protecao Termica Automatica com histerese:
-     * Evita travamento/superaquecimento em celulares fracos reduzindo o FPS automaticamente
-     * e restaurando quando o aparelho esfria, sem abrir popups bloqueantes.
+     * Preserva 30 FPS constantes ate 44°C (reduzindo apenas 60 -> 30 em 41°C).
+     * So reduz abaixo de 30 FPS em calor severo (>= 44°C) ou critico (>= 46.5°C).
      */
     private fun handleThermalGuard(tempC: Float, severity: Int) {
         val oldCap = thermalFpsCap
         val newCap = when {
-            severity >= 4 || tempC >= 45.0f -> 15
-            severity >= 3 || tempC >= 43.0f -> 20
-            severity >= 2 || tempC >= 41.0f -> 24
+            severity >= 4 || tempC >= 46.5f -> 15
+            severity >= 3 || tempC >= 44.0f -> 24
+            severity >= 2 || tempC >= 41.0f -> 30
             severity <= 1 && (tempC <= 0f || tempC <= 38.5f) -> 60
             else -> oldCap // Histerese entre 38.5°C e 41°C
         }
@@ -1233,8 +1245,10 @@ class MainActivity : AppCompatActivity() {
             lastHudTextUpdateMs = 0L
             lastFpsTime = System.currentTimeMillis()
             lastBitrateTime = lastFpsTime
-            lastSentTimestampNs = 0L
             lastCameraTimestampNs = 0L
+            lastPacerTimestampNs = 0L
+            pacerCarryNs = 0L
+            avgSendTimeMs = 0f
 
             updateButtonsUI()
             // Agora vincula ImageAnalysis na CameraX para iniciar captura YUV
@@ -1370,15 +1384,17 @@ class MainActivity : AppCompatActivity() {
             val batTemp = String.format(Locale.US, "%.1f°C", telemetryHelper.batteryTempCelsius)
             val thermal = telemetryHelper.currentThermalStatusText
             val bitrate = String.format(Locale.US, "%.1f Mbps", currentBitrateMbps)
+            val encMs = String.format(Locale.US, "%.1fms", avgSendTimeMs)
+            val rangeStr = activeSensorFpsRange?.let { "[${it.lower}-${it.upper}]" } ?: ""
 
             if (isEcoMode) {
                 tvEcoStatus.text = "🌱 MODO ECO ATIVO (GPU OFF)\n" +
-                        "$resLabel | FPS: $currentFps/$effFps | Recv: $connections$standbyLabel\n" +
+                        "$resLabel | FPS: $currentFps/$effFps $rangeStr | Enc: $encMs | Recv: $connections$standbyLabel\n" +
                         "Bateria: $batLvl% ($batTemp - $thermal)\n" +
                         "Toque na tela para restaurar a imagem."
             } else if (!isCleanFeed) {
                 tvStatus.text = "ON: ${Build.MODEL}$proSuffix ($resLabel) | $ndiVersionShort\n" +
-                        "FPS: $currentFps/$targetFps$coolSuffix | Drops: $framesDropped | Raw: $bitrate$standbyLabel\n" +
+                        "FPS: $currentFps/$targetFps$coolSuffix $rangeStr | Enc: $encMs | Drops: $framesDropped | $bitrate$standbyLabel\n" +
                         "Bat: $batLvl% ($batTemp) | Termal: $thermal | Recv: $connections$lockSuffix"
             }
         }
@@ -1411,8 +1427,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Escolhe o range de FPS realmente suportado pelo hardware da camera para evitar
-     * aquecimento desnecessario ou falha de AE em celulares de entrada.
+     * Escolhe o range de FPS travado (CFR) realmente suportado pelo hardware da camera.
+     * Prioriza SEMPRE range FIXO [desired, desired] (ex: [30, 30]) para impedir que o
+     * Auto-Exposure da camera derrube o FPS em ambientes internos/estudios!
      */
     private fun selectSupportedFpsRange(desiredFps: Int): Range<Int>? {
         return try {
@@ -1426,20 +1443,27 @@ class MainActivity : AppCompatActivity() {
                 val chars = camMgr.getCameraCharacteristics(id)
                 if (chars.get(CameraCharacteristics.LENS_FACING) != targetFacing) continue
                 val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: continue
-                // 1) Prefere range variavel [min, desired] (mais frio/economico que fixo!)
-                val variableExact = ranges
-                    .filter { it.upper == desiredFps && it.lower <= desiredFps }
-                    .minByOrNull { it.lower }
-                if (variableExact != null) return variableExact
 
-                // 2) Proximo range cujo teto seja >= desiredFps (o pacer em software ajusta o FPS exato)
-                val lowestAbove = ranges
-                    .filter { it.upper >= desiredFps }
-                    .minWithOrNull(compareBy<Range<Int>> { it.upper }.thenBy { it.lower })
-                if (lowestAbove != null) return lowestAbove
+                // 1) MELHOR CASO: range FIXO exato [desiredFps, desiredFps] (ex: [30, 30] -> 30 FPS cravados!)
+                ranges.firstOrNull { it.lower == desiredFps && it.upper == desiredFps }?.let { return it }
 
-                // 3) Fallback: maior range suportado pela lente
-                return ranges.maxByOrNull { it.upper }
+                // 2) Segundo melhor: menor range FIXO acima do desejado (ex: [30, 30] para alvo 24/20 -> pacer divide limpo)
+                ranges.filter { it.lower == it.upper && it.upper >= desiredFps }
+                    .minByOrNull { it.upper }
+                    ?.let { return it }
+
+                // 3) Terceiro: range variavel com upper == desiredFps e MAIOR piso (lower) possivel (menos queda no escuro)
+                ranges.filter { it.upper == desiredFps }
+                    .maxByOrNull { it.lower }
+                    ?.let { return it }
+
+                // 4) Quarto: menor teto >= desiredFps com maior piso possivel
+                ranges.filter { it.upper >= desiredFps }
+                    .minWithOrNull(compareBy<Range<Int>> { it.upper }.thenByDescending { it.lower })
+                    ?.let { return it }
+
+                // 5) Fallback: maior range suportado pela lente
+                return ranges.maxWithOrNull(compareBy<Range<Int>> { it.upper }.thenBy { it.lower })
             }
             null
         } catch (e: Exception) {
@@ -1488,6 +1512,7 @@ class MainActivity : AppCompatActivity() {
             .build()
 
         val fpsRange = selectSupportedFpsRange(getEffectiveFps())
+        activeSensorFpsRange = fpsRange
         val useCases = mutableListOf<UseCase>()
 
         // 1. Preview: NAO vincula em Modo Eco -> desliga renderizacao GPU da camera!
@@ -1506,6 +1531,7 @@ class MainActivity : AppCompatActivity() {
             val imageAnalysisBuilder = ImageAnalysis.Builder()
                 .setResolutionSelector(resolutionSelector)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setImageQueueDepth(3)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
             applyCamera2LowHeatOptions(Camera2Interop.Extender(imageAnalysisBuilder), fpsRange)
             val imageAnalysis = imageAnalysisBuilder.build()
@@ -1558,6 +1584,10 @@ class MainActivity : AppCompatActivity() {
             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
         )
+        ext.setCaptureRequestOption(
+            CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+            CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_60HZ
+        )
 
         if (isManualCameraMode) {
             ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
@@ -1571,76 +1601,89 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun processFrame(image: ImageProxy) {
-        if (!isStreaming) {
+        try {
+            if (!isStreaming) return
+
+            val effFps = getEffectiveFps()
+            val imgTimestampNs = image.imageInfo.timestamp
+
+            // So aplica frame pacer em software quando o sensor esta entregando ACIMA do FPS desejado!
+            // Quando o sensor ja esta travado em [30, 30] para alvo 30 FPS, NUNCA descarta frames por jitter!
+            val sensorUpper = activeSensorFpsRange?.upper ?: effFps
+            if (sensorUpper > effFps) {
+                val targetPeriodNs = 1_000_000_000L / effFps
+                if (lastPacerTimestampNs != 0L) {
+                    val deltaNs = (imgTimestampNs - lastPacerTimestampNs).coerceIn(0L, 200_000_000L)
+                    pacerCarryNs += deltaNs
+                    // Permite pequena margem (20%) para jitter natural do sensor sem pular quadros
+                    if (pacerCarryNs < (targetPeriodNs * 8L) / 10L) {
+                        lastPacerTimestampNs = imgTimestampNs
+                        return
+                    }
+                    pacerCarryNs = (pacerCarryNs - targetPeriodNs).coerceIn(-targetPeriodNs / 2L, targetPeriodNs / 2L)
+                }
+                lastPacerTimestampNs = imgTimestampNs
+            } else {
+                pacerCarryNs = 0L
+                lastPacerTimestampNs = imgTimestampNs
+            }
+
+            val currentTime = System.currentTimeMillis()
+            val elapsedFpsMs = currentTime - lastFpsTime
+            if (elapsedFpsMs >= 1000L) {
+                currentFps = ((framesSent * 1000L) / elapsedFpsMs).toInt()
+                framesSent = 0
+                lastFpsTime = currentTime
+            }
+
+            if (lastCameraTimestampNs != 0L) {
+                val diffNs = imgTimestampNs - lastCameraTimestampNs
+                val expectedNs = 1_000_000_000L / effFps
+                if (diffNs > expectedNs * 1.8) {
+                    framesDropped++
+                }
+            }
+            lastCameraTimestampNs = imgTimestampNs
+
+            val width = image.width
+            val height = image.height
+            actualStreamWidth = width
+            actualStreamHeight = height
+
+            val yPlane = image.planes[0]
+            val uPlane = image.planes[1]
+            val vPlane = image.planes[2]
+
+            // Zebra leve (no maximo 5x/s e somente quando Zebra esta ligada e fora do Modo Eco)
+            if (!isEcoMode && overlayView.showZebra && (currentTime - lastZebraUpdateMs >= 200L)) {
+                lastZebraUpdateMs = currentTime
+                computeZebraSample(yPlane.buffer, yPlane.rowStride, width, height)
+            }
+
+            val t0 = System.nanoTime()
+            val actuallySent = ndiSender.nativeSendFrameYUV420888(
+                yPlane.buffer, yPlane.rowStride,
+                uPlane.buffer, uPlane.rowStride, uPlane.pixelStride,
+                vPlane.buffer, vPlane.rowStride, vPlane.pixelStride,
+                width, height, effFps * 1000, 1000, isMirror
+            )
+            val sendMs = (System.nanoTime() - t0) / 1_000_000f
+
+            if (actuallySent) {
+                framesSent++
+                avgSendTimeMs = if (avgSendTimeMs == 0f) sendMs else (avgSendTimeMs * 0.85f + sendMs * 0.15f)
+                bytesSentInWindow += (width * height * 3 / 2).toLong()
+            }
+
+            val elapsedBitrateMs = currentTime - lastBitrateTime
+            if (elapsedBitrateMs >= 1000L) {
+                currentBitrateMbps = (bytesSentInWindow * 8f * 1000f) / (elapsedBitrateMs * 1_000_000f)
+                bytesSentInWindow = 0L
+                lastBitrateTime = currentTime
+            }
+        } finally {
             image.close()
-            return
         }
-
-        val effFps = getEffectiveFps()
-        val imgTimestampNs = image.imageInfo.timestamp
-
-        // Frame Pacer preciso por timestamp: garante exatamente effFps (15/20/24/30/60)
-        // mesmo quando o sensor entrega 30fps fixos -> descarta frames excedentes a custo ZERO!
-        if (lastSentTimestampNs != 0L && effFps < 60) {
-            val minIntervalNs = (1_000_000_000L / effFps) - 1_500_000L
-            val deltaNs = imgTimestampNs - lastSentTimestampNs
-            if (deltaNs in 0 until minIntervalNs) {
-                image.close()
-                return
-            }
-        }
-
-        val currentTime = System.currentTimeMillis()
-        if (currentTime - lastFpsTime >= 1000L) {
-            currentFps = framesSent
-            framesSent = 0
-            lastFpsTime = currentTime
-        }
-
-        if (lastCameraTimestampNs != 0L) {
-            val diffNs = imgTimestampNs - lastCameraTimestampNs
-            val expectedNs = 1_000_000_000L / effFps
-            if (diffNs > expectedNs * 1.8) {
-                framesDropped++
-            }
-        }
-        lastCameraTimestampNs = imgTimestampNs
-        lastSentTimestampNs = imgTimestampNs
-
-        val width = image.width
-        val height = image.height
-        actualStreamWidth = width
-        actualStreamHeight = height
-
-        val yPlane = image.planes[0]
-        val uPlane = image.planes[1]
-        val vPlane = image.planes[2]
-
-        // Zebra leve (no maximo 5x/s e somente quando Zebra esta ligada e fora do Modo Eco)
-        if (!isEcoMode && overlayView.showZebra && (currentTime - lastZebraUpdateMs >= 200L)) {
-            lastZebraUpdateMs = currentTime
-            computeZebraSample(yPlane.buffer, yPlane.rowStride, width, height)
-        }
-
-        val actuallySent = ndiSender.nativeSendFrameYUV420888(
-            yPlane.buffer, yPlane.rowStride,
-            uPlane.buffer, uPlane.rowStride, uPlane.pixelStride,
-            vPlane.buffer, vPlane.rowStride, vPlane.pixelStride,
-            width, height, effFps * 1000, 1000, isMirror
-        )
-
-        if (actuallySent) {
-            framesSent++
-            bytesSentInWindow += (width * height * 3 / 2).toLong()
-        }
-
-        if (currentTime - lastBitrateTime >= 1000L) {
-            currentBitrateMbps = (bytesSentInWindow * 8f) / 1_000_000f
-            bytesSentInWindow = 0L
-            lastBitrateTime = currentTime
-        }
-
-        image.close()
     }
 
     private fun computeZebraSample(yBuf: ByteBuffer, rowStride: Int, width: Int, height: Int) {
