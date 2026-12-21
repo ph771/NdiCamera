@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.ndicamera"
         minSdk = 24
         targetSdk = 34
-        versionCode = 13
-        versionName = "2.4"
+        versionCode = 14
+        versionName = "2.5"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
