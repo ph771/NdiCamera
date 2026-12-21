@@ -1,0 +1,1 @@
+Copie o arquivo libndi.so (arm64-v8a) do NDI SDK for Android para esta pasta ou dê dois cliques em PREPARAR_PROJETO.bat.

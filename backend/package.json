@@ -1,0 +1,14 @@
+{
+  "name": "ndiflash-payments",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Backend de pagamentos PIX (Mercado Pago) do NDI Flash PRO",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --env-file=.env server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
