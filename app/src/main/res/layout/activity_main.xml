@@ -1,19 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:ads="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <!-- Visor da Camera (SurfaceView direto de Hardware; desligado no Modo Eco) -->
     <androidx.camera.view.PreviewView
         android:id="@+id/previewView"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- Overlay de Monitor de Campo (Guias, Terços, Crosshair, Zebra e VU Meter) -->
+    <com.example.ndicamera.OverlayView
+        android:id="@+id/overlayView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
     <View
         android:id="@+id/focusRingView"
-        android:layout_width="64dp"
-        android:layout_height="64dp"
+        android:layout_width="72dp"
+        android:layout_height="72dp"
         android:clickable="false"
         android:focusable="false"
         android:visibility="gone" />
@@ -25,37 +31,37 @@
         android:clickable="false"
         android:focusable="false" />
 
-    <!-- Container opcional de AdMob (criado em codigo APENAS se nao for usuario PRO) -->
-    <FrameLayout
-        android:id="@+id/adContainer"
+    <!-- Banner do AdMob (Visível apenas para usuários Não-PRO) -->
+    <com.google.android.gms.ads.AdView
+        android:id="@+id/adView"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|end"
-        android:layout_margin="8dp"
-        android:visibility="gone" />
+        android:layout_margin="12dp"
+        ads:adSize="BANNER"
+        ads:adUnitId="ca-app-pub-8576304976093813/2980302306" />
 
-    <!-- TOP BAR - HUD Ultra-Leve de Diagnostico -->
+    <!-- TOP BAR - Blackmagic Broadcast HUD Superior -->
     <LinearLayout
         android:id="@+id/hudTopBar"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|start"
-        android:layout_margin="10dp"
+        android:layout_margin="12dp"
         android:orientation="vertical">
 
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="horizontal">
-
             <TextView
                 android:id="@+id/tvTallyBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
-                android:background="#E53935"
-                android:paddingHorizontal="8dp"
-                android:paddingVertical="4dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_glass_button_red"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="5dp"
                 android:text="PGM"
                 android:textColor="#FFFFFF"
                 android:textSize="11sp"
@@ -67,11 +73,11 @@
                 android:id="@+id/tvZoomBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
-                android:background="#CC000000"
-                android:paddingHorizontal="8dp"
-                android:paddingVertical="4dp"
-                android:text="Zoom: 1.0x"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_glass_button"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="5dp"
+                android:text="ZOOM 1.0x"
                 android:textColor="#FFD600"
                 android:textSize="11sp"
                 android:textStyle="bold"
@@ -80,11 +86,11 @@
             <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnCleanFeed"
                 android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:background="#CC222222"
+                android:layout_height="28dp"
+                android:background="@drawable/bg_glass_button"
                 android:paddingHorizontal="8dp"
-                android:text="Ocultar HUD"
-                android:textColor="#E0FFFFFF"
+                android:text="Clean Feed"
+                android:textColor="#B3FFFFFF"
                 android:textSize="10sp" />
         </LinearLayout>
 
@@ -92,70 +98,202 @@
             android:id="@+id/tvStatus"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:background="#CC000000"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="4dp"
-            android:text="STBY | NDI LITE"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_glass_button"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="5dp"
+            android:text="STBY | NDI PARADO"
             android:textColor="#FFFFFF"
             android:textSize="11sp"
             android:typeface="monospace" />
     </LinearLayout>
 
-    <!-- Botao para Restaurar HUD -->
+    <!-- Botão de Restaurar HUD (Aparece no modo Clean Feed) -->
     <androidx.appcompat.widget.AppCompatButton
         android:id="@+id/btnRestoreHud"
         android:layout_width="wrap_content"
-        android:layout_height="30dp"
+        android:layout_height="32dp"
         android:layout_gravity="top|center_horizontal"
-        android:layout_marginTop="10dp"
-        android:background="#CC000000"
+        android:layout_marginTop="12dp"
+        android:background="@drawable/bg_glass_button"
         android:paddingHorizontal="12dp"
         android:text="Exibir HUD"
         android:textColor="#FFFFFF"
         android:textSize="11sp"
         android:visibility="gone" />
 
-    <!-- Painel Rapido de Brilho/ISO quando Trava 30FPS esta ativa -->
+    <!-- PAINEL DE CONTROLE PRO (Sliders para ISO, Shutter Speed e Foco Manual) -->
     <LinearLayout
-        android:id="@+id/exposurePanelLayout"
-        android:layout_width="290dp"
+        android:id="@+id/proPanelLayout"
+        android:layout_width="320dp"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|start"
-        android:layout_marginBottom="56dp"
-        android:layout_marginStart="10dp"
-        android:background="#CC000000"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:padding="8dp"
+        android:layout_marginBottom="60dp"
+        android:layout_marginStart="12dp"
+        android:background="@drawable/bg_glass_button"
+        android:orientation="vertical"
+        android:padding="10dp"
         android:visibility="gone">
 
-        <TextView
-            android:id="@+id/tvExposureLabel"
-            android:layout_width="90dp"
+        <!-- Slider ISO -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="ISO: 800"
-            android:textColor="#FFD600"
-            android:textSize="11sp"
-            android:textStyle="bold"
-            android:typeface="monospace" />
+            android:orientation="horizontal">
+            <TextView
+                android:id="@+id/tvIsoValue"
+                android:layout_width="80dp"
+                android:layout_height="wrap_content"
+                android:text="ISO: 400"
+                android:textColor="#FFD600"
+                android:textSize="11sp"
+                android:typeface="monospace" />
+            <SeekBar
+                android:id="@+id/sbIso"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:max="3100"
+                android:progress="300" />
+        </LinearLayout>
 
-        <SeekBar
-            android:id="@+id/sbExposureBoost"
-            android:layout_width="0dp"
+        <!-- Slider Shutter -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:max="100"
-            android:progress="50" />
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+            <TextView
+                android:id="@+id/tvShutterValue"
+                android:layout_width="80dp"
+                android:layout_height="wrap_content"
+                android:text="SHUT: 1/60"
+                android:textColor="#FFD600"
+                android:textSize="11sp"
+                android:typeface="monospace" />
+            <SeekBar
+                android:id="@+id/sbShutter"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:max="7"
+                android:progress="1" />
+        </LinearLayout>
+
+        <!-- Slider Foco Manual -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+            <TextView
+                android:id="@+id/tvFocusValue"
+                android:layout_width="80dp"
+                android:layout_height="wrap_content"
+                android:text="FOCO: INF"
+                android:textColor="#FFD600"
+                android:textSize="11sp"
+                android:typeface="monospace" />
+            <SeekBar
+                android:id="@+id/sbFocus"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:max="100"
+                android:progress="0" />
+        </LinearLayout>
     </LinearLayout>
 
-    <!-- BARRA INFERIOR ENXUTA - Apenas Controles Essenciais de Performance -->
+    <!-- TELEPROMPTER OVERLAY -->
+    <LinearLayout
+        android:id="@+id/teleprompterContainer"
+        android:layout_width="380dp"
+        android:layout_height="280dp"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_glass_button"
+        android:orientation="vertical"
+        android:padding="10dp"
+        android:visibility="gone">
+
+        <!-- Toolbar Superior do Teleprompter -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginBottom="6dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="📜 TELEPROMPTER"
+                android:textColor="#FFD600"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:typeface="monospace" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnPrompterPlay"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_marginEnd="4dp"
+                android:background="@drawable/bg_glass_button_green"
+                android:paddingHorizontal="8dp"
+                android:text="▶ Play"
+                android:textColor="#FFFFFF"
+                android:textSize="10sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnPrompterEdit"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_marginEnd="4dp"
+                android:background="@drawable/bg_glass_button"
+                android:paddingHorizontal="8dp"
+                android:text="✏ Roteiro"
+                android:textColor="#FFFFFF"
+                android:textSize="10sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnPrompterMirror"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:background="@drawable/bg_glass_button"
+                android:paddingHorizontal="8dp"
+                android:text="🪞 Espelho"
+                android:textColor="#FFFFFF"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- ScrollView do Roteiro -->
+        <ScrollView
+            android:id="@+id/svPrompter"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:scrollbars="none">
+
+            <TextView
+                android:id="@+id/tvPrompterText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="6dp"
+                android:padding="8dp"
+                android:text="Bem-vindo ao NDI Flash Teleprompter!\n\nClique em '✏ Roteiro' acima para colar o seu texto de apresentação aqui.\n\nVocê pode ajustar a velocidade de rolagem e espelhar o texto para uso em espelhos divisores de feixe de estúdio."
+                android:textColor="#FFFFFF"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+        </ScrollView>
+    </LinearLayout>
+
+    <!-- BARRA INFERIOR - Pílulas e Controles de Transmissão -->
     <HorizontalScrollView
         android:id="@+id/hudBottomBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:layout_margin="10dp"
+        android:layout_margin="12dp"
         android:scrollbars="none">
 
         <LinearLayout
@@ -164,61 +302,16 @@
             android:orientation="horizontal">
 
             <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btnToggleStream"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="6dp"
-                android:background="@drawable/bg_glass_button_red"
-                android:paddingHorizontal="14dp"
-                android:text="● INICIAR NDI"
-                android:textColor="#FFFFFF"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btnToggleEco"
+                android:id="@+id/btnRemoveAds"
                 android:layout_width="wrap_content"
                 android:layout_height="38dp"
                 android:layout_marginEnd="6dp"
                 android:background="@drawable/bg_glass_button_orange"
                 android:paddingHorizontal="12dp"
-                android:text="⚡ ECO (GPU OFF)"
+                android:text="Virar PRO (R$30)"
                 android:textColor="#FFFFFF"
                 android:textSize="11sp"
                 android:textStyle="bold" />
-
-            <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btnToggleForce30"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="6dp"
-                android:background="@drawable/bg_glass_button"
-                android:paddingHorizontal="12dp"
-                android:text="🔒 30FPS: AUTO"
-                android:textColor="#FFFFFF"
-                android:textSize="11sp" />
-
-            <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btnToggleResolution"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="6dp"
-                android:background="@drawable/bg_glass_button"
-                android:paddingHorizontal="12dp"
-                android:text="Res: 480p"
-                android:textColor="#FFFFFF"
-                android:textSize="11sp" />
-
-            <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btnToggleFps"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="6dp"
-                android:background="@drawable/bg_glass_button"
-                android:paddingHorizontal="12dp"
-                android:text="FPS: 30"
-                android:textColor="#FFFFFF"
-                android:textSize="11sp" />
 
             <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnSwitchCamera"
@@ -232,13 +325,79 @@
                 android:textSize="11sp" />
 
             <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btnToggleMic"
+                android:id="@+id/btnToggleProMode"
                 android:layout_width="wrap_content"
                 android:layout_height="38dp"
                 android:layout_marginEnd="6dp"
-                android:background="@drawable/bg_glass_button_red"
+                android:background="@drawable/bg_glass_button"
                 android:paddingHorizontal="12dp"
-                android:text="Mic: Mudo"
+                android:text="Pro: AUTO"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnTogglePrompter"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_glass_button"
+                android:paddingHorizontal="12dp"
+                android:text="📜 Prompter"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnToggleTorch"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_glass_button"
+                android:paddingHorizontal="12dp"
+                android:text="LUZ: OFF"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnToggleResolution"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_glass_button"
+                android:paddingHorizontal="12dp"
+                android:text="720p"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnToggleFps"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_glass_button"
+                android:paddingHorizontal="12dp"
+                android:text="30 FPS"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnToggleGuide"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_glass_button"
+                android:paddingHorizontal="12dp"
+                android:text="Guias: OFF"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnToggleEco"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_glass_button"
+                android:paddingHorizontal="12dp"
+                android:text="Modo Eco"
                 android:textColor="#FFFFFF"
                 android:textSize="11sp" />
 
@@ -254,30 +413,30 @@
                 android:textSize="11sp" />
 
             <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btnToggleTorch"
+                android:id="@+id/btnToggleMic"
                 android:layout_width="wrap_content"
                 android:layout_height="38dp"
                 android:layout_marginEnd="6dp"
-                android:background="@drawable/bg_glass_button"
+                android:background="@drawable/bg_glass_button_green"
                 android:paddingHorizontal="12dp"
-                android:text="Luz: OFF"
+                android:text="Mic: ON"
                 android:textColor="#FFFFFF"
                 android:textSize="11sp" />
 
             <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btnRemoveAds"
+                android:id="@+id/btnToggleStream"
                 android:layout_width="wrap_content"
                 android:layout_height="38dp"
-                android:background="@drawable/bg_glass_button_orange"
-                android:paddingHorizontal="10dp"
-                android:text="PRO"
+                android:background="@drawable/bg_glass_button_red"
+                android:paddingHorizontal="14dp"
+                android:text="● INICIAR NDI"
                 android:textColor="#FFFFFF"
-                android:textSize="11sp"
-                android:visibility="gone" />
+                android:textSize="12sp"
+                android:textStyle="bold" />
         </LinearLayout>
     </HorizontalScrollView>
 
-    <!-- Overlay Preto de Modo Eco (Preview/GPU desligados) -->
+    <!-- Overlay de Tela Preta para Modo Eco (Economia de Bateria/Tela) -->
     <FrameLayout
         android:id="@+id/ecoOverlayView"
         android:layout_width="match_parent"
@@ -292,11 +451,10 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
-            android:text="⚡ MODO ECO ATIVO (GPU OFF)\nToque na tela para restaurar a imagem."
+            android:text="🌱 MODO ECO ATIVO (GPU OFF)\nTransmissão NDI continuando com tela apagada.\nToque na tela para restaurar a imagem."
             android:textAlignment="center"
-            android:textColor="#90FFFFFF"
-            android:textSize="14sp"
-            android:typeface="monospace" />
+            android:textColor="#80FFFFFF"
+            android:textSize="14sp" />
     </FrameLayout>
 
 </FrameLayout>

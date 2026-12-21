@@ -1,11 +1,8 @@
-// ndi_bridge.cpp - Ultra-Lite 30 FPS v2.5 (Galaxy A14 / Low-End Edition):
+// ndi_bridge.cpp - Ultra-Cool v2.3:
 // - True Async Video (NDIlib_send_send_video_async_v2 + safe double-buffer flush)
-// - Downscale ultrarrapido em C++ (ARM64 NEON 2x2 e escala com LUT sem divisoes)
-//   para garantir que 360p/480p/540p realmente enviem menos pixels ao SpeedHQ mesmo
-//   quando o sensor da camera entrega 720p!
 // - ARM64 NEON SIMD para NV21->NV12, espelhamento horizontal e PCM16->Float32
 // - Caminho nativo I420 sem intercalacao quando a camera fornece YUV planar
-// - Standby inteligente com 0 receptores (1 FPS heartbeat, 0% audio)
+// - Standby inteligente com 0 receptores (envia apenas 1 FPS de heartbeat, 0% audio)
 #include <jni.h>
 #include <string>
 #include <vector>
@@ -39,13 +36,6 @@ static std::vector<float> g_audioFloatBuffer;
 static std::vector<uint8_t> g_videoBuffer[2];
 static int g_bufferIndex = 0;
 
-// Tabelas de indice pre-computadas para downscale sem divisoes no loop
-static std::vector<int> g_yMapX;
-static std::vector<int> g_uvMapX;
-static int g_lutSrcW = 0;
-static int g_lutDstW = 0;
-static bool g_lutMirror = false;
-
 static int64_t g_lastConnCheckMs = 0;
 static int64_t g_lastStandbyFrameMs = 0;
 
@@ -57,6 +47,7 @@ static inline int64_t nowMs() {
 static inline void copyRowMirror(uint8_t *dst, const uint8_t *src, int width) {
     int col = 0;
 #if HAS_ARM_NEON
+    // Processa 16 pixels por iteracao usando vrev64q_u8 + troca das metades de 64 bits
     const int simdLimit = width - 15;
     for (; col < simdLimit; col += 16) {
         const uint8_t *srcPtr = src + (width - col - 16);
@@ -74,6 +65,7 @@ static inline void copyRowMirror(uint8_t *dst, const uint8_t *src, int width) {
 static inline void swapPairsRow(uint8_t *dst, const uint8_t *src, int byteCount) {
     int i = 0;
 #if HAS_ARM_NEON
+    // Troca pares VU (NV21) -> UV (NV12): 16 bytes (8 pares) em 1 instrucao NEON!
     const int simdLimit = byteCount - 15;
     for (; i < simdLimit; i += 16) {
         uint8x16_t v = vld1q_u8(src + i);
@@ -86,45 +78,9 @@ static inline void swapPairsRow(uint8_t *dst, const uint8_t *src, int byteCount)
     }
 }
 
-// Downscale 2x de linha de luma em NEON: le 32 bytes e gera 16 bytes (pixels pares) em 2 instrucoes!
-static inline void downsample2xRowY(uint8_t *dst, const uint8_t *src, int dstWidth) {
-    int col = 0;
-#if HAS_ARM_NEON && defined(__aarch64__)
-    const int simdLimit = dstWidth - 15;
-    for (; col < simdLimit; col += 16) {
-        uint8x16_t a = vld1q_u8(src + col * 2);
-        uint8x16_t b = vld1q_u8(src + col * 2 + 16);
-        vst1q_u8(dst + col, vuzp1q_u8(a, b));
-    }
-#endif
-    for (; col < dstWidth; ++col) {
-        dst[col] = src[col * 2];
-    }
-}
-
-static inline void ensureScaleLut(int srcW, int dstW, bool mirror) {
-    if (g_lutSrcW == srcW && g_lutDstW == dstW && g_lutMirror == mirror) return;
-    g_lutSrcW = srcW;
-    g_lutDstW = dstW;
-    g_lutMirror = mirror;
-
-    g_yMapX.resize(dstW);
-    for (int x = 0; x < dstW; ++x) {
-        int sx = (x * srcW) / dstW;
-        g_yMapX[x] = mirror ? (srcW - 1 - sx) : sx;
-    }
-
-    const int srcCW = srcW / 2;
-    const int dstCW = dstW / 2;
-    g_uvMapX.resize(dstCW);
-    for (int x = 0; x < dstCW; ++x) {
-        int sx = (x * srcCW) / dstCW;
-        g_uvMapX[x] = mirror ? (srcCW - 1 - sx) : sx;
-    }
-}
-
 static inline void flushAsyncVideoLocked() {
     if (pNDI_send != nullptr) {
+        // Garante que o SDK NDI terminou de ler os buffers antes de realocar ou destruir
         NDIlib_send_send_video_async_v2(pNDI_send, nullptr);
     }
 }
@@ -168,7 +124,7 @@ Java_com_example_ndicamera_NdiSender_nativeInit(JNIEnv *env, jobject /* this */,
     NDIlib_send_create_t send_create_desc;
     send_create_desc.p_ndi_name = streamName;
     send_create_desc.p_groups = nullptr;
-    send_create_desc.clock_video = false;
+    send_create_desc.clock_video = false; // Camera controla o clock de captura
     send_create_desc.clock_audio = false;
 
     pNDI_send = NDIlib_send_create(&send_create_desc);
@@ -184,7 +140,7 @@ Java_com_example_ndicamera_NdiSender_nativeInit(JNIEnv *env, jobject /* this */,
     g_lastStandbyFrameMs = 0;
     g_bufferIndex = 0;
     g_isRunning.store(true);
-    LOGI("NDI Async Sender v2.5 iniciado (%s).", NDIlib_version());
+    LOGI("NDI Async Sender iniciado (%s).", NDIlib_version());
     return JNI_TRUE;
 }
 
@@ -195,8 +151,7 @@ Java_com_example_ndicamera_NdiSender_nativeSendFrameYUV420888(
         jobject yBufferObj, jint yRowStride,
         jobject uBufferObj, jint uRowStride, jint uPixelStride,
         jobject vBufferObj, jint vRowStride, jint vPixelStride,
-        jint srcWidth, jint srcHeight,
-        jint targetWidth, jint targetHeight,
+        jint width, jint height,
         jint fpsNum, jint fpsDen, jboolean mirror) {
 
     if (!g_isRunning.load(std::memory_order_acquire)) return JNI_FALSE;
@@ -204,6 +159,8 @@ Java_com_example_ndicamera_NdiSender_nativeSendFrameYUV420888(
     std::lock_guard<std::mutex> lock(g_videoMutex);
     if (!g_isRunning.load(std::memory_order_relaxed) || pNDI_send == nullptr) return JNI_FALSE;
 
+    // Standby inteligente: quando ha 0 receptores, checa a cada 350ms e envia apenas 1 FPS;
+    // quando ja ha receptores conectados, evita checar no hot-path a cada frame (checa a cada 1500ms).
     const int64_t now = nowMs();
     const int cachedConn = g_cachedConnections.load(std::memory_order_relaxed);
     const int64_t checkInterval = (cachedConn <= 0) ? 350 : 1500;
@@ -224,19 +181,13 @@ Java_com_example_ndicamera_NdiSender_nativeSendFrameYUV420888(
 
     if (!yBuffer || !uBuffer || !vBuffer) return JNI_FALSE;
 
-    // Determina resolucao real de saida (nunca faz upscale; alinha para multiplos de 4)
-    int outW = (targetWidth > 0 && targetWidth < srcWidth) ? (targetWidth & ~3) : (srcWidth & ~1);
-    int outH = (targetHeight > 0 && targetHeight < srcHeight) ? (targetHeight & ~3) : (srcHeight & ~1);
-    if (outW <= 0 || outH <= 0) {
-        outW = srcWidth;
-        outH = srcHeight;
-    }
-
-    const int ySize = outW * outH;
+    const int ySize = width * height;
     const int requiredSize = ySize * 3 / 2;
 
+    // Alterna buffer para envio assincrono verdadeiro (double buffering)
     const int nextIndex = (g_bufferIndex + 1) & 1;
     if (static_cast<int>(g_videoBuffer[nextIndex].size()) < requiredSize) {
+        // Flush obrigatorio antes de realocar memoria que o SDK pode estar lendo
         flushAsyncVideoLocked();
         g_videoBuffer[0].resize(requiredSize);
         g_videoBuffer[1].resize(requiredSize);
@@ -246,182 +197,109 @@ Java_com_example_ndicamera_NdiSender_nativeSendFrameYUV420888(
     uint8_t *dstData = g_videoBuffer[g_bufferIndex].data();
     uint8_t *yDst = dstData;
     uint8_t *chromaDst = dstData + ySize;
-    NDIlib_FourCC_video_type_e fourCC = NDIlib_FourCC_video_type_NV12;
 
-    const bool needsScale = (outW != srcWidth || outH != srcHeight);
-
-    if (!needsScale) {
-        // ========== CAMINHO 1:1 (SEM REDIMENSIONAMENTO) ==========
-        if (!mirror) {
-            if (yRowStride == outW) {
-                std::memcpy(yDst, yBuffer, static_cast<size_t>(ySize));
-            } else {
-                for (int row = 0; row < outH; ++row) {
-                    std::memcpy(yDst + row * outW, yBuffer + row * yRowStride, static_cast<size_t>(outW));
-                }
-            }
+    // 1. Plano Y (NEON mirror ou memcpy de bloco)
+    if (!mirror) {
+        if (yRowStride == width) {
+            std::memcpy(yDst, yBuffer, static_cast<size_t>(ySize));
         } else {
-            for (int row = 0; row < outH; ++row) {
-                copyRowMirror(yDst + row * outW, yBuffer + row * yRowStride, outW);
-            }
-        }
-
-        const int chromaH = outH / 2;
-        const int chromaW = outW / 2;
-
-        if (!mirror && uPixelStride == 1 && vPixelStride == 1) {
-            fourCC = NDIlib_FourCC_video_type_I420;
-            const int uSize = chromaW * chromaH;
-            uint8_t *uDst = chromaDst;
-            uint8_t *vDst = chromaDst + uSize;
-            if (uRowStride == chromaW && vRowStride == chromaW) {
-                std::memcpy(uDst, uBuffer, static_cast<size_t>(uSize));
-                std::memcpy(vDst, vBuffer, static_cast<size_t>(uSize));
-            } else {
-                for (int row = 0; row < chromaH; ++row) {
-                    std::memcpy(uDst + row * chromaW, uBuffer + row * uRowStride, static_cast<size_t>(chromaW));
-                    std::memcpy(vDst + row * chromaW, vBuffer + row * vRowStride, static_cast<size_t>(chromaW));
-                }
-            }
-        } else if (!mirror && uPixelStride == 2 && vPixelStride == 2 && (uBuffer + 1 == vBuffer)) {
-            if (uRowStride == outW) {
-                std::memcpy(chromaDst, uBuffer, static_cast<size_t>(ySize / 2));
-            } else {
-                for (int row = 0; row < chromaH; ++row) {
-                    std::memcpy(chromaDst + row * outW, uBuffer + row * uRowStride, static_cast<size_t>(outW));
-                }
-            }
-        } else if (!mirror && uPixelStride == 2 && vPixelStride == 2 && (vBuffer + 1 == uBuffer)) {
-            if (vRowStride == outW) {
-                swapPairsRow(chromaDst, vBuffer, ySize / 2);
-            } else {
-                for (int row = 0; row < chromaH; ++row) {
-                    swapPairsRow(chromaDst + row * outW, vBuffer + row * vRowStride, outW);
-                }
-            }
-        } else if (mirror && uPixelStride == 1 && vPixelStride == 1) {
-            fourCC = NDIlib_FourCC_video_type_I420;
-            const int uSize = chromaW * chromaH;
-            uint8_t *uDst = chromaDst;
-            uint8_t *vDst = chromaDst + uSize;
-            for (int row = 0; row < chromaH; ++row) {
-                copyRowMirror(uDst + row * chromaW, uBuffer + row * uRowStride, chromaW);
-                copyRowMirror(vDst + row * chromaW, vBuffer + row * vRowStride, chromaW);
-            }
-        } else {
-            for (int row = 0; row < chromaH; ++row) {
-                const uint8_t *uRow = uBuffer + row * uRowStride;
-                const uint8_t *vRow = vBuffer + row * vRowStride;
-                uint8_t *uvDstRow = chromaDst + row * outW;
-                if (!mirror) {
-                    for (int col = 0; col < chromaW; ++col) {
-                        uvDstRow[col * 2] = uRow[col * uPixelStride];
-                        uvDstRow[col * 2 + 1] = vRow[col * vPixelStride];
-                    }
-                } else {
-                    for (int col = 0; col < chromaW; ++col) {
-                        const int srcCol = chromaW - 1 - col;
-                        uvDstRow[col * 2] = uRow[srcCol * uPixelStride];
-                        uvDstRow[col * 2 + 1] = vRow[srcCol * vPixelStride];
-                    }
-                }
-            }
-        }
-    } else if (!mirror && srcWidth == outW * 2 && srcHeight == outH * 2) {
-        // ========== FAST-PATH DOWNSCALE 2x2 NEON (ex: 1280x720 -> 640x360 em < 0.4ms!) ==========
-        for (int row = 0; row < outH; ++row) {
-            downsample2xRowY(yDst + row * outW, yBuffer + (row * 2) * yRowStride, outW);
-        }
-
-        const int chromaH = outH / 2;
-        const int chromaW = outW / 2;
-        if (uPixelStride == 1 && vPixelStride == 1) {
-            fourCC = NDIlib_FourCC_video_type_I420;
-            const int uSize = chromaW * chromaH;
-            uint8_t *uDst = chromaDst;
-            uint8_t *vDst = chromaDst + uSize;
-            for (int row = 0; row < chromaH; ++row) {
-                downsample2xRowY(uDst + row * chromaW, uBuffer + (row * 2) * uRowStride, chromaW);
-                downsample2xRowY(vDst + row * chromaW, vBuffer + (row * 2) * vRowStride, chromaW);
-            }
-        } else {
-            const int uStep = uPixelStride * 2;
-            const int vStep = vPixelStride * 2;
-            for (int row = 0; row < chromaH; ++row) {
-                const uint8_t *uRow = uBuffer + (row * 2) * uRowStride;
-                const uint8_t *vRow = vBuffer + (row * 2) * vRowStride;
-                uint8_t *uvDstRow = chromaDst + row * outW;
-                for (int col = 0; col < chromaW; ++col) {
-                    uvDstRow[col * 2] = uRow[col * uStep];
-                    uvDstRow[col * 2 + 1] = vRow[col * vStep];
-                }
+            for (int row = 0; row < height; ++row) {
+                std::memcpy(yDst + row * width, yBuffer + row * yRowStride, static_cast<size_t>(width));
             }
         }
     } else {
-        // ========== DOWNSCALE RAPIDO COM LUT PRE-COMPUTADA (ex: 1280x720 -> 960x540 ou 848x480) ==========
-        ensureScaleLut(srcWidth, outW, mirror);
-        const int *yMap = g_yMapX.data();
-        const int *uvMap = g_uvMapX.data();
+        for (int row = 0; row < height; ++row) {
+            copyRowMirror(yDst + row * width, yBuffer + row * yRowStride, width);
+        }
+    }
 
-        for (int row = 0; row < outH; ++row) {
-            const int srcRowIdx = (row * srcHeight) / outH;
-            const uint8_t *srcRow = yBuffer + srcRowIdx * yRowStride;
-            uint8_t *dstRow = yDst + row * outW;
-            for (int col = 0; col < outW; ++col) {
-                dstRow[col] = srcRow[yMap[col]];
+    // 2. Planos U e V -> seleciona o caminho mais rapido sem custo de CPU
+    const int chromaHeight = height / 2;
+    const int chromaWidth = width / 2;
+    NDIlib_FourCC_video_type_e fourCC = NDIlib_FourCC_video_type_NV12;
+
+    if (!mirror && uPixelStride == 1 && vPixelStride == 1) {
+        // Caminho nativo I420 planar: zero intercalacao!
+        fourCC = NDIlib_FourCC_video_type_I420;
+        const int uSize = chromaWidth * chromaHeight;
+        uint8_t *uDst = chromaDst;
+        uint8_t *vDst = chromaDst + uSize;
+
+        if (uRowStride == chromaWidth && vRowStride == chromaWidth) {
+            std::memcpy(uDst, uBuffer, static_cast<size_t>(uSize));
+            std::memcpy(vDst, vBuffer, static_cast<size_t>(uSize));
+        } else {
+            for (int row = 0; row < chromaHeight; ++row) {
+                std::memcpy(uDst + row * chromaWidth, uBuffer + row * uRowStride, static_cast<size_t>(chromaWidth));
+                std::memcpy(vDst + row * chromaWidth, vBuffer + row * vRowStride, static_cast<size_t>(chromaWidth));
             }
         }
-
-        const int srcCH = srcHeight / 2;
-        const int dstCH = outH / 2;
-        const int dstCW = outW / 2;
-
-        if (uPixelStride == 1 && vPixelStride == 1) {
-            fourCC = NDIlib_FourCC_video_type_I420;
-            const int uSize = dstCW * dstCH;
-            uint8_t *uDst = chromaDst;
-            uint8_t *vDst = chromaDst + uSize;
-            for (int row = 0; row < dstCH; ++row) {
-                const int srcRowIdx = (row * srcCH) / dstCH;
-                const uint8_t *uRow = uBuffer + srcRowIdx * uRowStride;
-                const uint8_t *vRow = vBuffer + srcRowIdx * vRowStride;
-                uint8_t *uDstRow = uDst + row * dstCW;
-                uint8_t *vDstRow = vDst + row * dstCW;
-                for (int col = 0; col < dstCW; ++col) {
-                    const int sx = uvMap[col];
-                    uDstRow[col] = uRow[sx];
-                    vDstRow[col] = vRow[sx];
-                }
-            }
+    } else if (!mirror && uPixelStride == 2 && vPixelStride == 2 && (uBuffer + 1 == vBuffer)) {
+        // Ja esta em NV12 (UV intercalado): copia direta
+        if (uRowStride == width) {
+            std::memcpy(chromaDst, uBuffer, static_cast<size_t>(ySize / 2));
         } else {
-            for (int row = 0; row < dstCH; ++row) {
-                const int srcRowIdx = (row * srcCH) / dstCH;
-                const uint8_t *uRow = uBuffer + srcRowIdx * uRowStride;
-                const uint8_t *vRow = vBuffer + srcRowIdx * vRowStride;
-                uint8_t *uvDstRow = chromaDst + row * outW;
-                for (int col = 0; col < dstCW; ++col) {
-                    const int sx = uvMap[col];
-                    uvDstRow[col * 2] = uRow[sx * uPixelStride];
-                    uvDstRow[col * 2 + 1] = vRow[sx * vPixelStride];
+            for (int row = 0; row < chromaHeight; ++row) {
+                std::memcpy(chromaDst + row * width, uBuffer + row * uRowStride, static_cast<size_t>(width));
+            }
+        }
+    } else if (!mirror && uPixelStride == 2 && vPixelStride == 2 && (vBuffer + 1 == uBuffer)) {
+        // NV21 (padrao da maioria dos celulares Samsung/MediaTek/Qualcomm):
+        // Converte VU -> UV com ARM64 NEON vrev16q_u8 (~20x mais rapido que loop escalar!)
+        if (vRowStride == width) {
+            swapPairsRow(chromaDst, vBuffer, ySize / 2);
+        } else {
+            for (int row = 0; row < chromaHeight; ++row) {
+                swapPairsRow(chromaDst + row * width, vBuffer + row * vRowStride, width);
+            }
+        }
+    } else if (mirror && uPixelStride == 1 && vPixelStride == 1) {
+        // I420 espelhado com NEON
+        fourCC = NDIlib_FourCC_video_type_I420;
+        const int uSize = chromaWidth * chromaHeight;
+        uint8_t *uDst = chromaDst;
+        uint8_t *vDst = chromaDst + uSize;
+        for (int row = 0; row < chromaHeight; ++row) {
+            copyRowMirror(uDst + row * chromaWidth, uBuffer + row * uRowStride, chromaWidth);
+            copyRowMirror(vDst + row * chromaWidth, vBuffer + row * vRowStride, chromaWidth);
+        }
+    } else {
+        // Fallback generico (espelhado semi-planar ou strides incomuns)
+        for (int row = 0; row < chromaHeight; ++row) {
+            const uint8_t *uRow = uBuffer + row * uRowStride;
+            const uint8_t *vRow = vBuffer + row * vRowStride;
+            uint8_t *uvDstRow = chromaDst + row * width;
+
+            if (!mirror) {
+                for (int col = 0; col < chromaWidth; ++col) {
+                    uvDstRow[col * 2] = uRow[col * uPixelStride];
+                    uvDstRow[col * 2 + 1] = vRow[col * vPixelStride];
+                }
+            } else {
+                for (int col = 0; col < chromaWidth; ++col) {
+                    const int srcCol = chromaWidth - 1 - col;
+                    uvDstRow[col * 2] = uRow[srcCol * uPixelStride];
+                    uvDstRow[col * 2 + 1] = vRow[srcCol * vPixelStride];
                 }
             }
         }
     }
 
     NDIlib_video_frame_v2_t video_frame;
-    video_frame.xres = outW;
-    video_frame.yres = outH;
+    video_frame.xres = width;
+    video_frame.yres = height;
     video_frame.FourCC = fourCC;
     video_frame.frame_rate_N = fpsNum;
     video_frame.frame_rate_D = fpsDen;
-    video_frame.picture_aspect_ratio = (outH > 0) ? (static_cast<float>(outW) / static_cast<float>(outH)) : (16.0f / 9.0f);
+    video_frame.picture_aspect_ratio = (height > 0) ? (static_cast<float>(width) / static_cast<float>(height)) : (16.0f / 9.0f);
     video_frame.frame_format_type = NDIlib_frame_format_type_progressive;
     video_frame.timecode = NDIlib_send_timecode_synthesize;
     video_frame.p_data = dstData;
-    video_frame.line_stride_in_bytes = outW;
+    video_frame.line_stride_in_bytes = width;
     video_frame.p_metadata = nullptr;
     video_frame.timestamp = 0;
 
+    // Envio ASSINCRONO verdadeiro: libera a thread da CameraX imediatamente enquanto o NDI encoda no segundo buffer
     NDIlib_send_send_video_async_v2(pNDI_send, &video_frame);
     return JNI_TRUE;
 }
@@ -436,6 +314,7 @@ Java_com_example_ndicamera_NdiSender_nativeSendAudioPCM16(
         jint numChannels) {
 
     if (!g_isRunning.load(std::memory_order_acquire)) return;
+    // Nao converte nem envia audio se nao houver nenhum receptor conectado
     if (g_cachedConnections.load(std::memory_order_relaxed) <= 0) return;
 
     std::lock_guard<std::mutex> lock(g_audioMutex);
